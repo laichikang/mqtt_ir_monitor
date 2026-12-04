@@ -12,20 +12,20 @@ from mqtt_ir_monitor.replay import resolve_script_sequence, resolve_script_steps
 @pytest.fixture(autouse=True)
 def setup_chaining_db(temp_db_path: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "db_path", temp_db_path)
-    upsert_device_status(temp_db_path, "dev1", True)
-    upsert_device_status(temp_db_path, "dev2", True)
+    upsert_device_status(temp_db_path, "dev1", True, versions=("1.1.0", "4.7.1"))
+    upsert_device_status(temp_db_path, "dev2", True, versions=("1.1.0", "4.7.1"))
 
 
 def test_resolve_nested_run_script_steps(temp_db_path: str) -> None:
     save_script(
         temp_db_path,
         "wifi_setting",
-        [{"type": "sendircode", "prot": 8, "addr": 1, "cmd": 10, "flags": 0, "delay_ms": 0}],
+        [{"type": "sendircode", "prot": 7, "addr": 1, "cmd": 10, "flags": 0, "delay_ms": 0}],
     )
     save_script(
         temp_db_path,
         "picture_setting",
-        [{"type": "sendircode", "prot": 8, "addr": 1, "cmd": 20, "flags": 0, "delay_ms": 150}],
+        [{"type": "sendircode", "prot": 7, "addr": 1, "cmd": 20, "flags": 0, "delay_ms": 150}],
     )
     save_script(
         temp_db_path,
@@ -45,9 +45,9 @@ def test_resolve_nested_run_script_steps(temp_db_path: str) -> None:
         root_script_name="full_setup",
     )
     assert resolved == [
-        {"type": "sendircode", "prot": 8, "addr": 1, "cmd": 10, "flags": 0, "delay_ms": 0},
+        {"type": "sendircode", "prot": 7, "addr": 1, "cmd": 10, "flags": 0, "delay_ms": 0},
         {"type": "delay", "delay_ms": 300},
-        {"type": "sendircode", "prot": 8, "addr": 1, "cmd": 20, "flags": 0, "delay_ms": 150},
+        {"type": "sendircode", "prot": 7, "addr": 1, "cmd": 20, "flags": 0, "delay_ms": 150},
     ]
 
 
@@ -124,12 +124,12 @@ def test_api_run_sequence_with_inter_script_delay_and_cancel(temp_db_path: str) 
     save_script(
         temp_db_path,
         "wifi_setting",
-        [{"type": "sendircode", "prot": 8, "addr": 1, "cmd": 1, "flags": 0, "delay_ms": 0}],
+        [{"type": "sendircode", "prot": 7, "addr": 1, "cmd": 1, "flags": 0, "delay_ms": 0}],
     )
     save_script(
         temp_db_path,
         "picture_setting",
-        [{"type": "sendircode", "prot": 8, "addr": 1, "cmd": 2, "flags": 0, "delay_ms": 0}],
+        [{"type": "sendircode", "prot": 7, "addr": 1, "cmd": 2, "flags": 0, "delay_ms": 0}],
     )
 
     resolved = resolve_script_sequence(

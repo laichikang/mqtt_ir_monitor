@@ -840,3 +840,21 @@ body {
   background-color: rgba(56, 189, 248, 0.2);
   color: var(--accent-color);
 }
+
+/* IRremote 4.7.1 versions and protocol marks */
+.device-version { font-size: 0.75rem; color: var(--text-muted, #8a8f98); margin-top: 2px; }
+.device-version-note { font-size: 0.75rem; color: var(--text-muted, #8a8f98); }
+.device-version-warning { font-size: 0.75rem; color: #e5484d; font-weight: 600; }
+.badge-version-unknown { background: #6b7280; color: #fff; font-size: 0.7rem; }
+.prot-check-box {
+  flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  background: #fff4c2; color: #4a3b00; border: 1px solid #e6c84a; border-radius: 6px;
+  padding: 6px 8px; margin-bottom: 6px;
+}
+.prot-check-hint { font-size: 0.75rem; font-style: italic; }
+.step-row { flex-wrap: wrap; }
+.confirm-items { margin: 8px 0; padding-left: 18px; }
+.prot-check-report { margin-top: 12px; }
+.prot-report-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+.prot-report-table th, .prot-report-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid rgba(128,128,128,0.3); }
+.prot-report-meta { font-size: 0.75rem; color: var(--text-muted, #8a8f98); }
