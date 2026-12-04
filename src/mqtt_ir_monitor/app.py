@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from typing import Any, Literal
@@ -16,18 +17,30 @@ from pydantic import BaseModel, Field, model_validator
 from mqtt_ir_monitor.config import settings
 from mqtt_ir_monitor.db import (
     ScriptConflictError,
+    StepActionError,
     clear_notifications,
     delete_script,
     get_devices,
+    get_notification_by_id,
     get_notifications,
+    get_notifications_by_ids,
+    get_prot_check_report,
     get_script_by_name,
     init_db,
     list_scripts,
     save_script,
+    set_step_prot_check,
 )
 from mqtt_ir_monitor.mqtt_service import MqttService
-from mqtt_ir_monitor.protocols import get_protocol_label
-from mqtt_ir_monitor.replay import ReplayEngine, compile_notifications_to_steps
+from mqtt_ir_monitor.protocols import augment_row, convert_from_441, meanings
+from mqtt_ir_monitor.replay import (
+    ReplayEngine,
+    compile_notifications_to_steps,
+    is_ir_row,
+    items_needing_confirm,
+    target_items,
+)
+from mqtt_ir_monitor.schema import StartupError
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("mqtt_ir_monitor.app")
@@ -58,7 +71,11 @@ replay_engine: ReplayEngine
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Startup and shutdown lifecycle manager."""
     global mqtt_service, replay_engine
-    init_db(settings.db_path)
+    try:
+        init_db(settings.db_path)
+    except StartupError as e:
+        print(f"mqtt_ir_monitor: error: {e}", file=sys.stderr)
+        raise
 
     main_loop = asyncio.get_running_loop()
 
@@ -96,6 +113,7 @@ app.mount("/static", StaticFiles(directory=static_dir), name="static")
 class ReplaySingleRequest(BaseModel):
     notification_id: int
     target_device_id: str
+    confirm_protocol: bool = False
 
 
 class ReplaySequenceRequest(BaseModel):
@@ -103,6 +121,7 @@ class ReplaySequenceRequest(BaseModel):
     target_device_id: str
     speed: float = Field(default=1.0, ge=0.1, le=5.0)
     max_delay_ms: int = Field(default=5000, ge=120)
+    confirm_protocol: bool = False
 
 
 class MqttSettingsRequest(BaseModel):
@@ -121,6 +140,7 @@ class ActionStepModel(BaseModel):
     flags: int | None = None
     pin: int | None = None
     value: Literal[0, 1] | None = None
+    prot_check: Literal["unchecked", "kept", "converted", "edited"] | None = None
 
     @model_validator(mode="after")
     def validate_step_fields(self) -> "ActionStepModel":
@@ -135,7 +155,7 @@ class ActionStepModel(BaseModel):
 
     def to_step_dict(self) -> dict[str, Any]:
         if self.type == "sendircode":
-            return {
+            step: dict[str, Any] = {
                 "type": "sendircode",
                 "prot": self.prot,
                 "addr": self.addr,
@@ -143,6 +163,9 @@ class ActionStepModel(BaseModel):
                 "flags": self.flags if self.flags is not None else 0,
                 "delay_ms": self.delay_ms,
             }
+            if self.prot_check is not None:
+                step["prot_check"] = self.prot_check
+            return step
         if self.type == "digital":
             return {
                 "type": "digital",
@@ -169,6 +192,40 @@ class ScriptFromNotificationsRequest(BaseModel):
 class ScriptRunRequest(BaseModel):
     target_device_ids: list[str]
     speed: float = Field(default=1.0, ge=0.1, le=5.0)
+    confirm_protocol: bool = False
+
+
+class StepExpected(BaseModel):
+    prot: int
+    addr: int
+    cmd: int
+
+
+class StepProtCheckRequest(BaseModel):
+    action: Literal["keep", "convert"]
+    expected: StepExpected
+
+
+def present_script(script: dict[str, Any]) -> dict[str, Any]:
+    """Add display fields to each unchecked step (not stored; a save ignores them)."""
+    for step in script.get("steps", []):
+        if step.get("type") == "sendircode" and step.get("prot_check") == "unchecked":
+            prot = int(step["prot"])
+            step["prot_meanings"] = meanings(prot)
+            step["prot_convert_to"] = convert_from_441(prot)
+    return script
+
+
+def confirm_required_response(items: list[dict[str, Any]]) -> JSONResponse:
+    """Return the protocol confirm 409 (differs from the name conflict 409)."""
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": "Protocol confirm required",
+            "protocol_confirm_required": True,
+            "items": items,
+        },
+    )
 
 
 @app.get("/")
@@ -214,9 +271,9 @@ async def api_get_notifications(
         limit=limit,
         offset=offset,
     )
-    # Augment items with protocol human label
+    # Augment items with the protocol label fields
     for r in rows:
-        r["prot_label"] = get_protocol_label(r.get("prot"))
+        augment_row(r)
     return {"notifications": rows, "total": total, "limit": limit, "offset": offset}
 
 
@@ -229,9 +286,16 @@ async def api_clear_notifications(device_id: str | None = Query(None)) -> dict[s
     return {"status": "ok", "deleted": deleted}
 
 
-@app.post("/api/replay/single")
-async def api_replay_single(req: ReplaySingleRequest) -> dict[str, Any]:
+@app.post("/api/replay/single", response_model=None)
+async def api_replay_single(req: ReplaySingleRequest) -> dict[str, Any] | Response:
     """Replay single IR notification."""
+    if not req.confirm_protocol:
+        notif = get_notification_by_id(settings.db_path, req.notification_id)
+        if notif and is_ir_row(notif):
+            items = items_needing_confirm(notifications=[notif])
+            items += target_items(get_devices(settings.db_path), [req.target_device_id])
+            if items:
+                return confirm_required_response(items)
     try:
         success = replay_engine.replay_single(req.notification_id, req.target_device_id)
         return {
@@ -244,11 +308,18 @@ async def api_replay_single(req: ReplaySingleRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
 
-@app.post("/api/replay/sequence")
-async def api_replay_sequence(req: ReplaySequenceRequest) -> dict[str, Any]:
+@app.post("/api/replay/sequence", response_model=None)
+async def api_replay_sequence(req: ReplaySequenceRequest) -> dict[str, Any] | Response:
     """Start sequence replay across selected notification IDs."""
     if not req.notification_ids:
         raise HTTPException(status_code=400, detail="notification_ids cannot be empty.")
+    if not req.confirm_protocol:
+        rows = get_notifications_by_ids(settings.db_path, req.notification_ids)
+        items = items_needing_confirm(notifications=rows)
+        if any(is_ir_row(r) for r in rows):
+            items += target_items(get_devices(settings.db_path), [req.target_device_id])
+        if items:
+            return confirm_required_response(items)
     replay_engine.start_sequence(
         notification_ids=req.notification_ids,
         target_device_id=req.target_device_id,
@@ -274,7 +345,7 @@ async def api_replay_cancel() -> dict[str, Any]:
 async def api_list_scripts() -> dict[str, Any]:
     """List all saved action scripts."""
     scripts = list_scripts(settings.db_path)
-    return {"scripts": scripts}
+    return {"scripts": [present_script(s) for s in scripts]}
 
 
 @app.get("/api/scripts/{name}")
@@ -283,7 +354,7 @@ async def api_get_script(name: str) -> dict[str, Any]:
     script = get_script_by_name(settings.db_path, name)
     if not script:
         raise HTTPException(status_code=404, detail=f"Script '{name}' not found.")
-    return script
+    return present_script(script)
 
 
 @app.post("/api/scripts", response_model=None)
@@ -299,6 +370,7 @@ async def api_save_script(req: ScriptSaveRequest, response: Response) -> dict[st
             name=clean_name,
             steps=steps,
             overwrite=req.overwrite,
+            decide_marks=True,
         )
     except ScriptConflictError:
         return JSONResponse(
@@ -306,7 +378,7 @@ async def api_save_script(req: ScriptSaveRequest, response: Response) -> dict[st
             content={"detail": "Script name already exists", "conflict": True},
         )
     response.status_code = 201 if created else 200
-    return script
+    return present_script(script)
 
 
 @app.post("/api/scripts/from-notifications", response_model=None)
@@ -341,7 +413,7 @@ async def api_save_script_from_notifications(
             content={"detail": "Script name already exists", "conflict": True},
         )
     response.status_code = 201 if created else 200
-    return script
+    return present_script(script)
 
 
 @app.delete("/api/scripts/{name}")
@@ -353,8 +425,27 @@ async def api_delete_script(name: str) -> dict[str, Any]:
     return {"status": "ok", "deleted": True, "name": name}
 
 
-@app.post("/api/scripts/{name}/run")
-async def api_run_script(name: str, req: ScriptRunRequest) -> dict[str, Any]:
+@app.post("/api/scripts/{name}/steps/{index}/prot-check")
+async def api_step_prot_check(name: str, index: int, req: StepProtCheckRequest) -> Any:
+    """Keep or convert one unchecked step. Returns the full script."""
+    try:
+        return present_script(
+            set_step_prot_check(
+                settings.db_path, name, index, req.action, req.expected.model_dump()
+            )
+        )
+    except StepActionError as e:
+        return JSONResponse(status_code=e.status, content=e.body)
+
+
+@app.get("/api/prot-check-report")
+async def api_prot_check_report() -> dict[str, Any]:
+    """Return the one-time step marking report with the current marks."""
+    return get_prot_check_report(settings.db_path)
+
+
+@app.post("/api/scripts/{name}/run", response_model=None)
+async def api_run_script(name: str, req: ScriptRunRequest) -> dict[str, Any] | Response:
     """Execute a saved action script concurrently across target devices."""
     script = get_script_by_name(settings.db_path, name)
     if not script:
@@ -362,6 +453,12 @@ async def api_run_script(name: str, req: ScriptRunRequest) -> dict[str, Any]:
     targets = [t.strip() for t in req.target_device_ids if t.strip()]
     if not targets:
         raise HTTPException(status_code=400, detail="target_device_ids cannot be empty.")
+    if not req.confirm_protocol:
+        items = items_needing_confirm(steps=script["steps"], script_name=script["name"])
+        if any(s.get("type") == "sendircode" for s in script["steps"]):
+            items += target_items(get_devices(settings.db_path), targets)
+        if items:
+            return confirm_required_response(items)
     replay_engine.start_script(
         script_name=script["name"],
         steps=script["steps"],

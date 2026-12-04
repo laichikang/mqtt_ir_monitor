@@ -173,6 +173,7 @@ function renderDevices(devices, total, online) {
         <span>Seen: ${formatTime(dev.last_seen)}</span>
         <span>Msgs: ${dev.notification_count}</span>
       </div>
+      ${deviceVersionHtml(dev)}
     `;
     li.onclick = () => {
       if (activeFilterDeviceId === dev.device_id) {
@@ -186,6 +187,85 @@ function renderDevices(devices, total, online) {
     };
     deviceListEl.appendChild(li);
   });
+}
+
+const EXPECTED_IRREMOTE = "4.7.1";
+
+function escapeHtml(val) {
+  return String(val).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function deviceVersionHtml(dev) {
+  const fw = dev.fw ? escapeHtml(dev.fw) : "-";
+  const ir = dev.irremote ? escapeHtml(dev.irremote) : "-";
+  let note = "";
+  if (!dev.irremote) {
+    note = `<div class="device-version-note">version unknown (firmware older than 1.1.0?)</div>`;
+  } else if (dev.irremote !== EXPECTED_IRREMOTE) {
+    note = `<div class="device-version-warning">IRremote ${ir}, expected 4.7.1: protocol numbers can be wrong</div>`;
+  }
+  return `<div class="device-version">fw ${fw} &middot; IRremote ${ir}</div>${note}`;
+}
+
+function meaningText(prot, meanings) {
+  const old = (meanings && meanings["4.4.1"]) || "—";
+  const cur = (meanings && meanings["4.7.1"]) || "—";
+  return `Protocol ${prot}: ${old} (4.4.1) / ${cur} (4.7.1)`;
+}
+
+// Protocol confirm dialog for a 409 with protocol_confirm_required.
+function askProtocolConfirm(items) {
+  return new Promise((resolve) => {
+    const modal = document.createElement("div");
+    modal.className = "modal";
+    const lines = items.map((it) => {
+      if (it.kind === "notification") {
+        return `<li>Row #${it.notification_id}: ${escapeHtml(meaningText(it.prot, it.meanings))} &middot; version unknown</li>`;
+      }
+      if (it.kind === "step") {
+        return `<li>Script ${escapeHtml(it.script_name)} step #${it.step_index + 1}: ${escapeHtml(meaningText(it.prot, it.meanings))} &middot; not checked</li>`;
+      }
+      return `<li>Board ${escapeHtml(it.device_id)} (IRremote ${escapeHtml(it.irremote ?? "unknown")}): ${escapeHtml(it.detail)}</li>`;
+    }).join("");
+    modal.innerHTML = `
+      <div class="modal-content protocol-confirm">
+        <div class="modal-header"><h3>Protocol confirm required</h3></div>
+        <div class="modal-body">
+          <p>The protocol numbers below can have two meanings. Nothing was sent.</p>
+          <ul class="confirm-items">${lines}</ul>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary btn-confirm-cancel">Cancel</button>
+          <button type="button" class="btn btn-primary btn-confirm-send">Send as stored</button>
+        </div>
+      </div>`;
+    document.body.appendChild(modal);
+    const done = (val) => { modal.remove(); resolve(val); };
+    modal.querySelector(".btn-confirm-cancel").addEventListener("click", () => done(false));
+    modal.querySelector(".btn-confirm-send").addEventListener("click", () => done(true));
+  });
+}
+
+// POST JSON; on a protocol confirm 409, ask the User and resend with confirm_protocol.
+async function postWithProtocolConfirm(url, body) {
+  let res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 409) {
+    const data = await res.clone().json();
+    if (data.protocol_confirm_required) {
+      const ok = await askProtocolConfirm(data.items || []);
+      if (!ok) return null;
+      res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, confirm_protocol: true }),
+      });
+    }
+  }
+  return res;
 }
 
 function renderNotifications(notifications) {
@@ -208,7 +288,7 @@ function renderNotifications(notifications) {
       <td class="font-mono">${formatTime(notif.timestamp)}</td>
       <td class="font-mono"><strong>${notif.device_id}</strong></td>
       <td><span class="badge badge-event-${notif.event_type}">${notif.event_type}</span></td>
-      <td>${notif.prot_label || (notif.prot !== null ? notif.prot : '-')}</td>
+      <td>${escapeHtml(notif.prot_label || (notif.prot !== null ? notif.prot : '-'))}${notif.prot !== null && notif.version_known === false ? ' <span class="badge badge-version-unknown">version unknown</span>' : ''}</td>
       <td class="font-mono">${formatHex(notif.addr, 4)}</td>
       <td class="font-mono">${formatHex(notif.cmd, 2)}</td>
       <td class="font-mono">${notif.flags !== null ? '0x' + notif.flags.toString(16).toUpperCase() : '-'}</td>
@@ -238,11 +318,8 @@ function renderNotifications(notifications) {
         return;
       }
       try {
-        const res = await fetch("/api/replay/single", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ notification_id: id, target_device_id: targetDev }),
-        });
+        const res = await postWithProtocolConfirm("/api/replay/single", { notification_id: id, target_device_id: targetDev });
+        if (!res) return;
         const resData = await res.json();
         if (!res.ok) alert(`Replay error: ${resData.detail || 'Unknown'}`);
       } catch (err) {
@@ -327,16 +404,13 @@ btnReplaySelected.addEventListener("click", async () => {
   const speed = parseFloat(inputReplaySpeed.value) || 1.0;
 
   try {
-    const res = await fetch("/api/replay/sequence", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        notification_ids: ids,
-        target_device_id: targetDev,
-        speed: speed,
-        max_delay_ms: 5000,
-      }),
+    const res = await postWithProtocolConfirm("/api/replay/sequence", {
+      notification_ids: ids,
+      target_device_id: targetDev,
+      speed: speed,
+      max_delay_ms: 5000,
     });
+    if (!res) return;
     if (!res.ok) {
       const err = await res.json();
       alert(`Replay error: ${err.detail || 'Failed'}`);
@@ -492,7 +566,39 @@ function renderScriptTargetCheckboxes(devices) {
   });
 }
 
+async function fetchProtCheckReport() {
+  const el = document.getElementById("prot-check-report");
+  if (!el) return;
+  try {
+    const res = await fetch("/api/prot-check-report");
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.items || data.items.length === 0) {
+      el.innerHTML = "";
+      return;
+    }
+    const rows = data.items.map((it) => `
+      <tr>
+        <td>${escapeHtml(it.script_name)}</td>
+        <td>#${it.step_index + 1}</td>
+        <td>${escapeHtml(meaningText(it.prot, it.meanings))}</td>
+        <td>${escapeHtml(it.current)}</td>
+      </tr>`).join("");
+    const backup = data.backup_path ? escapeHtml(data.backup_path.split("/").pop()) : "none";
+    el.innerHTML = `
+      <h4>Protocol check report</h4>
+      <p class="prot-report-meta">Steps marked at the update to IRremote 4.7.1. Backup file: ${backup}</p>
+      <table class="prot-report-table">
+        <thead><tr><th>Script</th><th>Step</th><th>Protocol</th><th>Current mark</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+  } catch (err) {
+    console.error("Failed to load the protocol check report", err);
+  }
+}
+
 async function fetchScripts() {
+  fetchProtCheckReport();
   try {
     const res = await fetch("/api/scripts");
     if (!res.ok) return;
@@ -570,11 +676,11 @@ async function runSavedScript(name) {
   }
   const speed = parseFloat(inputReplaySpeed.value) || 1.0;
   try {
-    const res = await fetch(`/api/scripts/${encodeURIComponent(name)}/run`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target_device_ids: targets, speed: speed }),
+    const res = await postWithProtocolConfirm(`/api/scripts/${encodeURIComponent(name)}/run`, {
+      target_device_ids: targets,
+      speed: speed,
     });
+    if (!res) return;
     if (!res.ok) {
       const err = await res.json();
       alert(`Run script error: ${err.detail || "Failed"}`);
@@ -646,13 +752,64 @@ btnSaveAsScript.addEventListener("click", async () => {
 
 // Visual Script Editor
 function defaultStepForType(type) {
-  if (type === "sendircode") return { type: "sendircode", prot: 8, addr: 0, cmd: 0, flags: 0, delay_ms: 0 };
+  if (type === "sendircode") return { type: "sendircode", prot: 7, addr: 0, cmd: 0, flags: 0, delay_ms: 0 };
   if (type === "digital") return { type: "digital", pin: 5, value: 1, delay_ms: 0 };
   if (type === "delay") return { type: "delay", delay_ms: 500 };
   return { type, delay_ms: 0 };
 }
 
+let editorLoadedName = "";
+let editorDirty = false;
+
+function markEditorDirty() {
+  if (!editorDirty) {
+    editorDirty = true;
+    renderEditorSteps();
+  }
+}
+
+function markedStepHtml(step) {
+  if (step.type !== "sendircode" || step.prot_check !== "unchecked") return "";
+  const canAct = editorLoadedName && !editorDirty;
+  const convertTo = step.prot_convert_to;
+  const hint = canAct ? "" : '<span class="prot-check-hint">Save the script first</span>';
+  return `
+    <div class="prot-check-box">
+      <span>${escapeHtml(meaningText(step.prot, step.prot_meanings))}</span>
+      <button type="button" class="btn btn-secondary btn-prot-keep" ${canAct ? "" : "disabled"}>Keep as 4.7.1</button>
+      <button type="button" class="btn btn-secondary btn-prot-convert" ${canAct && convertTo !== null && convertTo !== undefined ? "" : "disabled"}>Convert from 4.4.1 (→ ${convertTo ?? "none"})</button>
+      ${hint}
+    </div>`;
+}
+
+async function stepProtCheck(idx, action) {
+  const step = editorSteps[idx];
+  const res = await fetch(`/api/scripts/${encodeURIComponent(editorLoadedName)}/steps/${idx}/prot-check`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, expected: { prot: step.prot, addr: step.addr, cmd: step.cmd } }),
+  });
+  const data = await res.json();
+  if (res.status === 409 && data.step_mismatch) {
+    alert(data.detail);
+    const fresh = await fetch(`/api/scripts/${encodeURIComponent(editorLoadedName)}`);
+    if (fresh.ok) {
+      const s = await fresh.json();
+      openScriptEditor(s.name, s.steps);
+    }
+    return;
+  }
+  if (!res.ok) {
+    alert(`Step action error: ${data.detail || "Failed"}`);
+    return;
+  }
+  openScriptEditor(data.name, data.steps);
+  fetchScripts();
+}
+
 function openScriptEditor(name = "", steps = []) {
+  editorLoadedName = name;
+  editorDirty = false;
   scriptEditorTitle.textContent = name ? `Edit Script: ${name}` : "New Action Script";
   editorScriptName.value = name;
   editorSteps = steps.length > 0 ? steps.map((s) => ({ ...s })) : [defaultStepForType("sendircode")];
@@ -673,7 +830,7 @@ function renderEditorSteps() {
     let fieldsHtml = "";
     if (step.type === "sendircode") {
       fieldsHtml = `
-        <label>prot <input type="number" class="form-control step-small-input" data-field="prot" value="${step.prot ?? 8}"></label>
+        <label>prot <input type="number" class="form-control step-small-input" data-field="prot" value="${step.prot ?? 7}"></label>
         <label>addr <input type="number" class="form-control step-small-input" data-field="addr" value="${step.addr ?? 0}"></label>
         <label>cmd <input type="number" class="form-control step-small-input" data-field="cmd" value="${step.cmd ?? 0}"></label>
         <label>flags <input type="number" class="form-control step-small-input" data-field="flags" value="${step.flags ?? 0}"></label>
@@ -689,6 +846,7 @@ function renderEditorSteps() {
     }
 
     row.innerHTML = `
+      ${markedStepHtml(step)}
       <span class="step-num">#${idx + 1}</span>
       <select class="form-control step-type-select">
         <option value="sendircode" ${step.type === "sendircode" ? "selected" : ""}>sendircode</option>
@@ -710,29 +868,38 @@ function renderEditorSteps() {
 
     row.querySelector(".step-type-select").addEventListener("change", (e) => {
       editorSteps[idx] = defaultStepForType(e.target.value);
+      editorDirty = true;
       renderEditorSteps();
     });
     row.querySelectorAll("[data-field]").forEach((input) => {
       input.addEventListener("change", (e) => {
         editorSteps[idx][e.target.dataset.field] = parseInt(e.target.value, 10) || 0;
+        markEditorDirty();
       });
     });
     row.querySelector(".btn-step-up").addEventListener("click", () => {
       if (idx > 0) {
         [editorSteps[idx - 1], editorSteps[idx]] = [editorSteps[idx], editorSteps[idx - 1]];
+        editorDirty = true;
         renderEditorSteps();
       }
     });
     row.querySelector(".btn-step-down").addEventListener("click", () => {
       if (idx < editorSteps.length - 1) {
         [editorSteps[idx + 1], editorSteps[idx]] = [editorSteps[idx], editorSteps[idx + 1]];
+        editorDirty = true;
         renderEditorSteps();
       }
     });
     row.querySelector(".btn-step-del").addEventListener("click", () => {
       editorSteps.splice(idx, 1);
+      editorDirty = true;
       renderEditorSteps();
     });
+    const keepBtn = row.querySelector(".btn-prot-keep");
+    if (keepBtn) keepBtn.addEventListener("click", () => stepProtCheck(idx, "keep"));
+    const convBtn = row.querySelector(".btn-prot-convert");
+    if (convBtn) convBtn.addEventListener("click", () => stepProtCheck(idx, "convert"));
 
     editorStepsContainer.appendChild(row);
   });
@@ -743,6 +910,7 @@ btnCloseScriptEditor.addEventListener("click", closeScriptEditor);
 btnCancelScriptEditor.addEventListener("click", closeScriptEditor);
 btnAddStep.addEventListener("click", () => {
   editorSteps.push(defaultStepForType("sendircode"));
+  editorDirty = true;
   renderEditorSteps();
 });
 btnSaveScriptEditor.addEventListener("click", async () => {
