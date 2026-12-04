@@ -11,7 +11,7 @@ from mqtt_ir_monitor.db import record_notification, upsert_device_status
 @pytest.fixture(autouse=True)
 def setup_app_db(temp_db_path, monkeypatch):
     monkeypatch.setattr(settings, "db_path", temp_db_path)
-    upsert_device_status(temp_db_path, "dev1", True)
+    upsert_device_status(temp_db_path, "dev1", True, versions=("1.1.0", "4.7.1"))
 
 
 def test_api_devices():
@@ -31,7 +31,7 @@ def test_api_notifications_and_filtering(temp_db_path):
         timestamp="2026-11-22T10:00:00Z",
         timestamp_ms=1000,
         event_type="ir_rx",
-        prot=8,
+        prot=7,
         addr=0,
         cmd=15,
         flags=0,
@@ -56,8 +56,8 @@ def test_api_notifications_and_filtering(temp_db_path):
         assert res.status_code == 200
         data = res.json()
         assert data["total"] == 1
-        assert data["notifications"][0]["prot"] == 8
-        assert data["notifications"][0]["prot_label"] == "NEC (8)"
+        assert data["notifications"][0]["prot"] == 7
+        assert data["notifications"][0]["prot_label"] == "NEC (7)"
 
         # With hide_noise=false
         res_all = client.get("/api/notifications?hide_noise=false")
@@ -85,7 +85,7 @@ def test_api_replay_endpoints(temp_db_path, monkeypatch):
         timestamp="2026-11-22T10:00:00Z",
         timestamp_ms=1000,
         event_type="ir_rx",
-        prot=8,
+        prot=7,
         addr=0,
         cmd=15,
         flags=0,

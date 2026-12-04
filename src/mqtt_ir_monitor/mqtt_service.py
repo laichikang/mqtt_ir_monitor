@@ -12,9 +12,39 @@ from typing import Any
 import paho.mqtt.client as mqtt
 
 from mqtt_ir_monitor.config import Settings
-from mqtt_ir_monitor.db import record_notification, upsert_device_status
+from mqtt_ir_monitor.db import (
+    get_notification_by_id,
+    record_notification,
+    upsert_device_status,
+)
+from mqtt_ir_monitor.protocols import augment_row
 
 logger = logging.getLogger(__name__)
+
+
+def parse_status_payload(payload_str: str) -> tuple[bool, tuple[str | None, str | None] | None]:
+    """Return (online, versions) of a status payload.
+
+    ``online:true`` JSON replaces both versions (a missing or non-string value gives None).
+    ``online:false`` keeps them (versions None). A non-JSON payload ("1", "online") counts
+    as online with no versions.
+    """
+    try:
+        data = json.loads(payload_str)
+    except Exception:  # noqa: BLE001
+        data = None
+    if isinstance(data, dict):
+        online = bool(data.get("online", False))
+        if not online:
+            return False, None
+        fw = data.get("fw")
+        irremote = data.get("irremote")
+        return True, (
+            fw if isinstance(fw, str) else None,
+            irremote if isinstance(irremote, str) else None,
+        )
+    online = payload_str.strip().lower() in ("1", "true", "online")
+    return online, ((None, None) if online else None)
 
 
 class MqttService:
@@ -123,14 +153,9 @@ class MqttService:
         # 1. Device status message: <prefix>/+/status
         dev_id = self._parse_device_id_from_topic(topic, "status")
         if dev_id:
-            try:
-                data = json.loads(payload_str)
-                online_val = bool(data.get("online", False))
-            except Exception:
-                online_val = payload_str.strip().lower() in ("1", "true", "online")
-
+            online_val, versions = parse_status_payload(payload_str)
             device_info = upsert_device_status(
-                self.settings.db_path, dev_id, online_val, now_iso
+                self.settings.db_path, dev_id, online_val, now_iso, versions=versions
             )
             self._broadcast({"type": "device_update", "data": device_info})
             return
@@ -143,6 +168,7 @@ class MqttService:
             addr: int | None = None
             cmd: int | None = None
             flags: int | None = None
+            prot_name: str | None = None
 
             try:
                 data = json.loads(payload_str)
@@ -153,6 +179,8 @@ class MqttService:
                         addr = data.get("addr")
                         cmd = data.get("cmd")
                         flags = data.get("flags")
+                        raw_name = data.get("prot_name")
+                        prot_name = raw_name if isinstance(raw_name, str) else None
                     elif "return_value" in data or "message" in data or "status" in data:
                         event_type = "reply"
             except Exception:
@@ -170,9 +198,11 @@ class MqttService:
                 flags=flags,
                 raw_payload=payload_str,
                 max_rows=self.settings.max_notifications,
+                prot_name=prot_name,
             )
 
-            notif_data = {
+            stored = get_notification_by_id(self.settings.db_path, notif_id)
+            notif_data: dict[str, Any] = stored or {
                 "id": notif_id,
                 "device_id": dev_id,
                 "timestamp": now_iso,
@@ -183,7 +213,9 @@ class MqttService:
                 "cmd": cmd,
                 "flags": flags,
                 "raw_payload": payload_str,
+                "prot_name": prot_name,
             }
+            augment_row(notif_data)
             self._broadcast({"type": "notification", "data": notif_data})
             if self.on_notification:
                 try:

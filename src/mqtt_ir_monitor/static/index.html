@@ -18,7 +18,7 @@
         <span class="dot"></span>
         <span id="broker-status-text">Disconnected</span>
       </span>
-      <span class="broker-addr" id="broker-addr-text">192.168.20.38:1883</span>
+      <span class="broker-addr" id="broker-addr-text">-</span>
       <button id="btn-open-settings" class="btn btn-secondary">⚙ Settings</button>
     </div>
   </header>
@@ -261,6 +261,7 @@
               <ul id="scripts-list" class="scripts-list">
                 <li class="empty-state">No action scripts saved yet</li>
               </ul>
+              <div id="prot-check-report" class="prot-check-report"></div>
             </div>
           </section>
         </div>
@@ -301,7 +302,7 @@
       <form id="form-settings">
         <div class="form-group">
           <label for="setting-host">Broker Host:</label>
-          <input type="text" id="setting-host" class="form-control" required placeholder="192.168.20.38">
+          <input type="text" id="setting-host" class="form-control" required placeholder="broker host or IP">
         </div>
         <div class="form-group">
           <label for="setting-port">Port:</label>

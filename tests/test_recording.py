@@ -14,18 +14,19 @@ from mqtt_ir_monitor.recording import RecordingEngine
 @pytest.fixture(autouse=True)
 def setup_recording_db(temp_db_path: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "db_path", temp_db_path)
-    upsert_device_status(temp_db_path, "deldev02", True)
+    upsert_device_status(temp_db_path, "tv-test-01", True)
     upsert_device_status(temp_db_path, "otherdev", True)
 
 
 def _make_notif(
-    device_id: str = "deldev02",
+    device_id: str = "tv-test-01",
     event_type: str = "ir_rx",
     prot: int = 8,
     addr: int = 0x1234,
     cmd: int = 0x56,
     flags: int = 0,
     timestamp_ms: int = 1000,
+    irremote: str | None = "4.7.1",
 ) -> dict[str, Any]:
     return {
         "id": 1,
@@ -38,6 +39,7 @@ def _make_notif(
         "cmd": cmd,
         "flags": flags,
         "raw_payload": "{}",
+        "irremote": irremote,
     }
 
 
@@ -45,9 +47,9 @@ def test_recording_engine_capture_filters_and_exact_delays() -> None:
     broadcasts: list[dict[str, Any]] = []
     engine = RecordingEngine(on_broadcast=broadcasts.append)
 
-    status = engine.start(device_id="deldev02", include_tx=False, hide_noise=True)
+    status = engine.start(device_id="tv-test-01", include_tx=False, hide_noise=True)
     assert status["active"] is True
-    assert status["device_id"] == "deldev02"
+    assert status["device_id"] == "tv-test-01"
     assert status["step_count"] == 0
 
     # Other device is ignored
@@ -80,7 +82,7 @@ def test_recording_engine_capture_filters_and_exact_delays() -> None:
 
 def test_recording_engine_include_tx_and_noise_toggle() -> None:
     engine = RecordingEngine()
-    engine.start(device_id="deldev02", include_tx=True, hide_noise=False)
+    engine.start(device_id="tv-test-01", include_tx=True, hide_noise=False)
 
     assert engine.handle_notification(
         _make_notif(event_type="ir_tx", cmd=0x10, timestamp_ms=1000)
@@ -107,15 +109,15 @@ def test_api_recording_start_status_cancel_and_validation() -> None:
         # Start recording
         res_start = client.post(
             "/api/recording/start",
-            json={"device_id": "deldev02", "include_tx": False, "hide_noise": True},
+            json={"device_id": "tv-test-01", "include_tx": False, "hide_noise": True},
         )
         assert res_start.status_code == 200
         data = res_start.json()
         assert data["active"] is True
-        assert data["device_id"] == "deldev02"
+        assert data["device_id"] == "tv-test-01"
 
         # Starting again while active -> 409
-        res_dup = client.post("/api/recording/start", json={"device_id": "deldev02"})
+        res_dup = client.post("/api/recording/start", json={"device_id": "tv-test-01"})
         assert res_dup.status_code == 409
 
         # Status reflects active session
@@ -139,7 +141,7 @@ def test_api_recording_stop_save_conflict_overwrite(temp_db_path: str) -> None:
     )
 
     with TestClient(app_module.app) as client:
-        client.post("/api/recording/start", json={"device_id": "deldev02"})
+        client.post("/api/recording/start", json={"device_id": "tv-test-01"})
 
         # Empty recording cannot be saved -> 400
         res_empty = client.post(
@@ -183,7 +185,7 @@ def test_api_recording_stop_save_conflict_overwrite(temp_db_path: str) -> None:
 
 def test_api_recording_stop_edit_without_saving(temp_db_path: str) -> None:
     with TestClient(app_module.app) as client:
-        client.post("/api/recording/start", json={"device_id": "deldev02"})
+        client.post("/api/recording/start", json={"device_id": "tv-test-01"})
         app_module.recording_engine.handle_notification(_make_notif(cmd=0xAA, timestamp_ms=1000))
         app_module.recording_engine.handle_notification(_make_notif(cmd=0xBB, timestamp_ms=7200))
 

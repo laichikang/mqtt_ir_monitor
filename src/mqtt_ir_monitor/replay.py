@@ -11,6 +11,7 @@ from mqtt_ir_monitor.db import (
     get_script_by_name,
 )
 from mqtt_ir_monitor.mqtt_service import MqttService
+from mqtt_ir_monitor.protocols import TARGET_DETAIL, describe, is_expected_version, meanings
 
 logger = logging.getLogger(__name__)
 
@@ -112,17 +113,75 @@ def compile_notifications_to_steps(
             raw_delta = max(0, curr_ms - prev_ms)
             delay_ms = min(max_delay_ms, raw_delta) if max_delay_ms is not None else raw_delta
         prev_ms = curr_ms
-        steps.append(
-            {
-                "type": "sendircode",
-                "prot": int(item["prot"]),
-                "addr": int(item["addr"]),
-                "cmd": int(item["cmd"]),
-                "flags": int(item["flags"]) if item.get("flags") is not None else 0,
-                "delay_ms": delay_ms,
-            }
-        )
+        step: dict[str, Any] = {
+            "type": "sendircode",
+            "prot": int(item["prot"]),
+            "addr": int(item["addr"]),
+            "cmd": int(item["cmd"]),
+            "flags": int(item["flags"]) if item.get("flags") is not None else 0,
+            "delay_ms": delay_ms,
+        }
+        if describe(step["prot"], item.get("irremote"))["needs_confirm"]:
+            step["prot_check"] = "unchecked"
+        steps.append(step)
     return steps
+
+
+def is_ir_row(item: dict[str, Any]) -> bool:
+    """Return True when a notification row has prot, addr, and cmd."""
+    return all(item.get(k) is not None for k in ("prot", "addr", "cmd"))
+
+
+def items_needing_confirm(
+    notifications: list[dict[str, Any]] | None = None,
+    steps: list[dict[str, Any]] | None = None,
+    script_name: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return the 409 items for rows or steps with a protocol ID of two meanings."""
+    items: list[dict[str, Any]] = []
+    for row in notifications or []:
+        if not is_ir_row(row):
+            continue
+        if describe(row["prot"], row.get("irremote"))["needs_confirm"]:
+            items.append(
+                {
+                    "kind": "notification",
+                    "notification_id": row["id"],
+                    "prot": row["prot"],
+                    "irremote": row.get("irremote"),
+                    "meanings": meanings(row["prot"]),
+                }
+            )
+    for index, step in enumerate(steps or []):
+        if step.get("type") == "sendircode" and step.get("prot_check") == "unchecked":
+            items.append(
+                {
+                    "kind": "step",
+                    "script_name": script_name,
+                    "step_index": index,
+                    "prot": step.get("prot"),
+                    "meanings": meanings(int(step["prot"])),
+                }
+            )
+    return items
+
+
+def target_items(devices: list[dict[str, Any]], target_ids: list[str]) -> list[dict[str, Any]]:
+    """Return a 409 item for each target board that does not report IRremote 4.7.1."""
+    by_id = {d["device_id"]: d for d in devices}
+    items = []
+    for dev_id in target_ids:
+        irremote = by_id.get(dev_id, {}).get("irremote")
+        if not is_expected_version(irremote):
+            items.append(
+                {
+                    "kind": "target",
+                    "device_id": dev_id,
+                    "irremote": irremote,
+                    "detail": TARGET_DETAIL,
+                }
+            )
+    return items
 
 
 def format_step_payload(step: dict[str, Any]) -> str | None:
@@ -513,3 +572,36 @@ class ReplayEngine:
             }
             self._broadcast({"type": "script_status", "data": cancel_data})
             self._broadcast({"type": "replay_status", "data": cancel_data})
+
+
+def script_confirm_items(
+    db_path: str,
+    script_names: list[str],
+    max_depth: int = MAX_SCRIPT_NESTING_DEPTH,
+) -> list[dict[str, Any]]:
+    """Return the 409 step items of each listed script and each script it runs.
+
+    Each script is checked one time (a set of visited names), so a loop or a script
+    used two times gives no endless walk and no double item. Items name the script
+    that holds the step and the step index in that script.
+    """
+    items: list[dict[str, Any]] = []
+    visited: set[str] = set()
+
+    def walk(name: str, depth: int) -> None:
+        if name in visited or depth > max_depth:
+            return
+        visited.add(name)
+        script = get_script_by_name(db_path, name)
+        if not script:
+            return
+        items.extend(items_needing_confirm(steps=script["steps"], script_name=name))
+        for step in script["steps"]:
+            if step.get("type") == "run_script":
+                child = str(step.get("script_name") or "").strip()
+                if child:
+                    walk(child, depth + 1)
+
+    for root in script_names:
+        walk(root.strip(), 0)
+    return items

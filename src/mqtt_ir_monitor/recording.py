@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from mqtt_ir_monitor.db import save_script
+from mqtt_ir_monitor.protocols import describe
 
 logger = logging.getLogger(__name__)
 
@@ -135,16 +136,18 @@ class RecordingEngine:
             delay_ms = 0 if self._last_step_ms is None else max(0, now_ms - self._last_step_ms)
             self._last_step_ms = now_ms
 
-            self._steps.append(
-                {
-                    "type": "sendircode",
-                    "prot": int(prot),
-                    "addr": int(addr),
-                    "cmd": int(cmd),
-                    "flags": int(flags) if flags is not None else 0,
-                    "delay_ms": delay_ms,
-                }
-            )
+            step: dict[str, Any] = {
+                "type": "sendircode",
+                "prot": int(prot),
+                "addr": int(addr),
+                "cmd": int(cmd),
+                "flags": int(flags) if flags is not None else 0,
+                "delay_ms": delay_ms,
+            }
+            # A row that is not from a 4.7.1 board, with an ID of two meanings.
+            if describe(int(prot), notif.get("irremote"))["needs_confirm"]:
+                step["prot_check"] = "unchecked"
+            self._steps.append(step)
             status = self._status_unlocked()
 
         self._broadcast({"type": "recording_status", "data": status})

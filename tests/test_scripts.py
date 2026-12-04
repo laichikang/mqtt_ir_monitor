@@ -25,12 +25,12 @@ from mqtt_ir_monitor.replay import ReplayEngine, compile_notifications_to_steps,
 @pytest.fixture(autouse=True)
 def setup_scripts_db(temp_db_path, monkeypatch):
     monkeypatch.setattr(settings, "db_path", temp_db_path)
-    upsert_device_status(temp_db_path, "dev1", True)
-    upsert_device_status(temp_db_path, "dev2", True)
+    upsert_device_status(temp_db_path, "dev1", True, versions=("1.1.0", "4.7.1"))
+    upsert_device_status(temp_db_path, "dev2", True, versions=("1.1.0", "4.7.1"))
 
 
 def test_db_script_crud_and_conflict(temp_db_path):
-    steps = [{"type": "sendircode", "prot": 8, "addr": 0, "cmd": 12, "flags": 0, "delay_ms": 0}]
+    steps = [{"type": "sendircode", "prot": 7, "addr": 0, "cmd": 12, "flags": 0, "delay_ms": 0}]
     script, created = save_script(temp_db_path, "power_on", steps, overwrite=False)
     assert created is True
     assert script["name"] == "power_on"
@@ -61,9 +61,9 @@ def test_db_script_crud_and_conflict(temp_db_path):
 def test_format_all_five_action_types():
     assert (
         format_step_payload(
-            {"type": "sendircode", "prot": 8, "addr": 1, "cmd": 18, "flags": 0, "delay_ms": 0}
+            {"type": "sendircode", "prot": 7, "addr": 1, "cmd": 18, "flags": 0, "delay_ms": 0}
         )
-        == "sendircode?prot=8&addr=1&cmd=18&flags=0"
+        == "sendircode?prot=7&addr=1&cmd=18&flags=0"
     )
     assert (
         format_step_payload({"type": "digital", "pin": 5, "value": 1, "delay_ms": 0})
@@ -83,7 +83,7 @@ def test_compile_notifications_to_steps(temp_db_path):
         timestamp="2026-11-22T10:00:00.000Z",
         timestamp_ms=1000,
         event_type="ir_rx",
-        prot=8,
+        prot=7,
         addr=0,
         cmd=10,
         flags=0,
@@ -95,7 +95,7 @@ def test_compile_notifications_to_steps(temp_db_path):
         timestamp="2026-11-22T10:00:00.350Z",
         timestamp_ms=1350,
         event_type="ir_tx",
-        prot=8,
+        prot=7,
         addr=0,
         cmd=20,
         flags=1,
@@ -107,7 +107,7 @@ def test_compile_notifications_to_steps(temp_db_path):
         timestamp="2026-11-22T10:00:10.350Z",
         timestamp_ms=11350,
         event_type="ir_rx",
-        prot=8,
+        prot=7,
         addr=0,
         cmd=30,
         flags=0,
@@ -132,7 +132,7 @@ def test_compile_notifications_to_steps(temp_db_path):
     assert len(steps) == 3
     assert steps[0] == {
         "type": "sendircode",
-        "prot": 8,
+        "prot": 7,
         "addr": 0,
         "cmd": 10,
         "flags": 0,
@@ -165,7 +165,7 @@ async def test_concurrent_multi_device_script_execution_with_pacing(test_setting
     )
 
     steps = [
-        {"type": "sendircode", "prot": 8, "addr": 0, "cmd": 12, "flags": 0, "delay_ms": 0},
+        {"type": "sendircode", "prot": 7, "addr": 0, "cmd": 12, "flags": 0, "delay_ms": 0},
         {"type": "digital", "pin": 5, "value": 1, "delay_ms": 0},
         {"type": "clearkeydetail", "delay_ms": 0},
         {"type": "replaylast", "delay_ms": 0},
@@ -186,7 +186,7 @@ async def test_concurrent_multi_device_script_execution_with_pacing(test_setting
     topics_payloads = [
         (call.args[0], call.args[1]) for call in service._client.publish.call_args_list
     ]
-    assert ("/irdevs/dev1/events", "sendircode?prot=8&addr=0&cmd=12&flags=0") in topics_payloads
+    assert ("/irdevs/dev1/events", "sendircode?prot=7&addr=0&cmd=12&flags=0") in topics_payloads
     assert ("/irdevs/dev2/events", "digital/5/1") in topics_payloads
     assert ("/irdevs/dev1/events", "clearkeydetail") in topics_payloads
     assert ("/irdevs/dev2/events", "replaylast") in topics_payloads
@@ -239,7 +239,7 @@ def test_api_scripts_endpoints_and_conflict(temp_db_path):
         timestamp="2026-11-22T10:00:00Z",
         timestamp_ms=1000,
         event_type="ir_rx",
-        prot=8,
+        prot=7,
         addr=0,
         cmd=15,
         flags=0,
@@ -251,7 +251,7 @@ def test_api_scripts_endpoints_and_conflict(temp_db_path):
         payload = {
             "name": "test_script",
             "steps": [
-                {"type": "sendircode", "prot": 8, "addr": 0, "cmd": 15, "flags": 0, "delay_ms": 0},
+                {"type": "sendircode", "prot": 7, "addr": 0, "cmd": 15, "flags": 0, "delay_ms": 0},
                 {"type": "digital", "pin": 4, "value": 1, "delay_ms": 100},
             ],
         }
