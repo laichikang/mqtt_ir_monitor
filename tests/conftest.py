@@ -5,8 +5,12 @@ import tempfile
 
 import pytest
 
-from mqtt_ir_monitor.config import Settings
-from mqtt_ir_monitor.db import init_db
+# Do not let the developer's own .env change the test run. Set this before
+# the first import of mqtt_ir_monitor.config.
+os.environ["MQTT_IR_MONITOR_NO_DOTENV"] = "1"
+
+from mqtt_ir_monitor.config import Settings  # noqa: E402
+from mqtt_ir_monitor.db import init_db  # noqa: E402
 
 
 @pytest.fixture

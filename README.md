@@ -42,7 +42,32 @@ Open your browser at `http://localhost:8000`.
 
 ## Configuration
 
-Environment variables can configure the application:
+Copy the example file and edit it:
+
+```bash
+cp .env.example .env
+```
+
+At start, the app reads `.env` from the current working folder. A missing `.env` is not an error. `.env` is in `.gitignore`; do not commit it.
+
+The app takes each setting in this order:
+
+1. An environment variable (for example `export MQTT_HOST=...`).
+2. The same key in `.env`.
+3. The code default (table below).
+
+Put a value that has `$`, `#`, quotes, or spaces in single quotes (for example `MQTT_PASSWORD='***'`). Then python-dotenv and systemd read the same value.
+
+To run the app as a systemd service, use the same file:
+
+```ini
+[Service]
+WorkingDirectory=/opt/mqtt_ir_monitor
+EnvironmentFile=/opt/mqtt_ir_monitor/.env
+ExecStart=/opt/mqtt_ir_monitor/.venv/bin/uvicorn mqtt_ir_monitor.app:app --host 0.0.0.0 --port 8000
+```
+
+Settings:
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |

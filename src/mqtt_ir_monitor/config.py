@@ -3,6 +3,21 @@
 import os
 from dataclasses import dataclass, field
 
+from dotenv import load_dotenv
+
+
+def load_env_file(path: str = ".env") -> bool:
+    """Load KEY=value lines from ``path`` into ``os.environ``.
+
+    A real environment variable wins over the file (``override=False``).
+    A missing file is not an error. Returns True if the file was loaded.
+    Set ``MQTT_IR_MONITOR_NO_DOTENV=1`` to skip the file (the test suite does this).
+    """
+    if os.getenv("MQTT_IR_MONITOR_NO_DOTENV") == "1":
+        return False
+    return load_dotenv(path, override=False)
+
+
 
 @dataclass
 class Settings:
@@ -30,4 +45,5 @@ class Settings:
     min_publish_interval_ms: int = 120
 
 
+load_env_file()
 settings = Settings()
