@@ -2,6 +2,8 @@
 
 A web dashboard and backend service to monitor MQTT brokers for registered `esp8266_ir_remote_simulator` devices, record timestamped notifications in SQLite, and replay single or multi-event timed IR sequences to any online device.
 
+**User manual:** [`docs/USER_MANUAL.md`](docs/USER_MANUAL.md) gives the setup, service, daily-use, and troubleshooting steps.
+
 ## Features
 
 - **MQTT Protocol Integration**:
